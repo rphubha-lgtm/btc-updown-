@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Bitcoin 15-minute up or down</title>
+<meta name="description" content="Live chance that Bitcoin finishes the current 15-minute Kalshi window up or down, with the paper bot's edge check.">
+<meta name="theme-color" content="#101418">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;700;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#101418);--ink:light-dark(#101418,#eef1f4);--mute:light-dark(#5b6570,#9aa4ae);--line:light-dark(#e3e7eb,#262d34);--up:light-dark(#0a7d3e,#3ddc84);--down:light-dark(#c1121f,#ff5c6c);--hi:#ffd84a;--card:light-dark(#f5f7f9,#171d23)}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.5 Manrope,system-ui,sans-serif;overflow-x:clip;padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px)}
+.band{padding:18px max(5vw,16px) 22px;max-width:640px;margin:0 auto}
+header{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
+h1{font-size:17px;margin:0;font-weight:700}
+#status{font-size:13px;color:var(--mute);text-align:right}
+#status.bad{color:var(--down)}
+.hero{margin-top:14px;border-radius:20px;padding:22px 20px;background:var(--card);text-align:center}
+#call{font-size:clamp(56px,18vw,96px);font-weight:800;line-height:1;letter-spacing:-.02em}
+#call.up{color:var(--up)}#call.down{color:var(--down)}
+#callsub{color:var(--mute);margin-top:6px;font-size:15px}
+.meter{position:relative;height:14px;border-radius:7px;margin:18px 0 6px;background:linear-gradient(90deg,var(--down),var(--line) 50%,var(--up))}
+.meter i{position:absolute;top:-5px;width:6px;height:24px;border-radius:3px;background:var(--ink);transform:translateX(-50%);transition:left .4s}
+.ends{display:flex;justify-content:space-between;font-size:13px;color:var(--mute)}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:14px}
+.stat{border:1px solid var(--line);border-radius:14px;padding:12px 14px}
+.stat b{display:block;font-size:22px;font-weight:800;font-variant-numeric:tabular-nums}
+.stat span{font-size:13px;color:var(--mute)}
+.verdict{margin-top:14px;border-radius:16px;padding:16px 18px;border:2px solid var(--line)}
+.verdict.go{border-color:var(--hi);background:color-mix(in srgb,var(--hi) 16%,transparent)}
+.verdict h2{margin:0 0 4px;font-size:19px}
+.verdict p{margin:0;color:var(--mute);font-size:14px}
+details{margin-top:14px;border-top:1px solid var(--line);padding-top:10px}
+summary{cursor:pointer;font-weight:700;min-height:44px;display:flex;align-items:center}
+label{display:block;font-size:14px;color:var(--mute);margin-top:10px}
+input{width:100%;font:inherit;font-size:16px;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);margin-top:4px}
+input:focus-visible,summary:focus-visible{outline:3px solid var(--hi);outline-offset:2px}
+.note{font-size:13px;color:var(--mute);margin-top:14px}
+@media(prefers-reduced-motion:reduce){.meter i{transition:none}}
+</style>
+</head>
+<body>
+<div class="band">
+  <header><h1>Bitcoin · next 15 minutes</h1><div id="status">connecting…</div></header>
+
+  <section class="hero" aria-live="polite">
+    <div id="call">…</div>
+    <div id="callsub">waiting for the live price</div>
+    <div class="meter"><i id="needle" style="left:50%"></i></div>
+    <div class="ends"><span>Down</span><span>Up</span></div>
+  </section>
+
+  <div class="grid">
+    <div class="stat"><b id="now">–</b><span>Bitcoin now (Coinbase)</span></div>
+    <div class="stat"><b id="start">–</b><span id="startlab">Price to beat</span></div>
+    <div class="stat"><b id="diff">–</b><span>Difference</span></div>
+    <div class="stat"><b id="left">–</b><span id="win">Time left</span></div>
+  </div>
+
+  <div class="verdict" id="verdict"><h2>No Kalshi price yet</h2><p>Add Kalshi's Yes price below to check for an edge.</p></div>
+
+  <details id="more">
+    <summary>Kalshi prices and settings</summary>
+    <label for="beat">Price to beat (from the Kalshi app; leave empty to use Coinbase at the window start)</label>
+    <input id="beat" inputmode="decimal" placeholder="e.g. 45850.12">
+    <label for="yes">Kalshi Yes price, ¢ (the "Up" price you'd pay)</label>
+    <input id="yes" inputmode="decimal" placeholder="e.g. 62">
+    <label for="no">Kalshi No price, ¢ (the "Down" price you'd pay)</label>
+    <input id="no" inputmode="decimal" placeholder="e.g. 40">
+    <p class="note" id="kalshinote">These fill in by themselves when Kalshi's public prices can be read from this page; otherwise type them in. They clear at each new window.</p>
+  </details>
+
+  <p class="note">How it works: the chance comes from how far Bitcoin is above or below the price to beat, how much time is left, and how much Bitcoin has been moving in the last hour. Kalshi settles on the CF Benchmarks index (a 60-second average), which usually sits within a few dollars of Coinbase, so very close calls can go either way. The yellow "worth a look" box uses the paper bot's rule: blend this chance 25% with Kalshi's price 75%, and only flag a side whose price is at least 3¢ below that after Kalshi's fee, between minute 2 and 13, priced 20–95¢. That rule is still being tested on paper. This page is information only; it places no bets.</p>
+</div>
+
+<script>
+{
+const KALSHI = "https://external-api.kalshi.com/trade-api/v2";
+const CB = "https://api.exchange.coinbase.com/products/BTC-USD";
+const $ = (id) => document.getElementById(id);
+const S = { px: NaN, pxAt: 0, ticks: [], sdMin: NaN, winOpen: 0, cbStart: NaN, kStart: NaN, kYes: NaN, kNo: NaN, kTicker: "", firstSeen: NaN, kalshiOk: null };
+const fmt = (v) => Number.isFinite(v) ? "$" + v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "–";
+const ncdf = (x) => { const t = 1 / (1 + 0.2316419 * Math.abs(x)), d = 0.3989423 * Math.exp(-(x ** 2) / 2); const p = d * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274)))); return x > 0 ? 1 - p : p; };
+const fee = (p) => Math.ceil(100 * 0.07 * p * (1 - p)) / 100; // per contract, rounded up to the cent
+const store = { get(k) { try { return localStorage.getItem(k); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch {} } };
+
+function windowOpen(t = Date.now()) { const q = 15 * 60_000; return Math.floor(t / q) * q; }
+
+// Live price: Coinbase WebSocket (no CORS limits).
+let ws, wsTimer;
+function connect() {
+  try { ws = new WebSocket("wss://ws-feed.exchange.coinbase.com"); } catch { status("can't reach Coinbase", true); return; }
+  ws.onopen = () => { ws.send(JSON.stringify({ type: "subscribe", product_ids: ["BTC-USD"], channels: ["ticker"] })); status("live"); };
+  ws.onmessage = (e) => {
+    let m; try { m = JSON.parse(e.data); } catch { return; }
+    if (m.type !== "ticker" || !m.price) return;
+    const p = Number(m.price), t = Date.now();
+    S.px = p; S.pxAt = t;
+    S.ticks.push([t, p]); while (S.ticks.length && S.ticks[0][0] < t - 3_600_000) S.ticks.shift();
+    if (!Number.isFinite(S.firstSeen) && t - S.winOpen < 20_000) S.firstSeen = p;
+  };
+  ws.onclose = () => { status("reconnecting…", true); clearTimeout(wsTimer); wsTimer = setTimeout(connect, 3000); };
+  ws.onerror = () => { try { ws.close(); } catch {} };
+}
+function status(t, bad) { const el = $("status"); el.textContent = t; el.className = bad ? "bad" : ""; }
+
+async function getJson(url) { const r = await fetch(url, { cache: "no-store" }); if (!r.ok) throw new Error(r.status); return r.json(); }
+
+// Volatility (per minute) and the window's opening price from Coinbase 1-minute candles.
+async function candles() {
+  try {
+    const c = await getJson(`${CB}/candles?granularity=60`); // [time, low, high, open, close, volume], newest first
+    const closes = c.slice(0, 61).reverse().map((x) => x[4]);
+    const r = []; for (let i = 1; i < closes.length; i++) r.push(Math.log(closes[i] / closes[i - 1]));
+    if (r.length > 20) { const m = r.reduce((a, b) => a + b, 0) / r.length; S.sdMin = Math.sqrt(r.reduce((a, b) => a + (b - m) ** 2, 0) / (r.length - 1)); }
+    const open = c.find((x) => x[0] * 1000 === S.winOpen);
+    if (open) S.cbStart = open[3];
+  } catch { /* fall back to live ticks */ }
+}
+function tickVol() {
+  const per = []; let last = null;
+  for (const [t, p] of S.ticks) { const k = Math.floor(t / 60_000); if (!last || k !== last[0]) { if (last) per.push(last[1]); last = [k, p]; } else last[1] = p; }
+  if (per.length < 10) return NaN;
+  const r = []; for (let i = 1; i < per.length; i++) r.push(Math.log(per[i] / per[i - 1]));
+  const m = r.reduce((a, b) => a + b, 0) / r.length; return Math.sqrt(r.reduce((a, b) => a + (b - m) ** 2, 0) / (r.length - 1));
+}
+
+// Kalshi's public prices (works only if Kalshi allows this page to read them).
+async function kalshi() {
+  try {
+    const t = Math.floor(Date.now() / 1000);
+    const j = await getJson(`${KALSHI}/markets?series_ticker=KXBTC15M&status=open&min_close_ts=${t}&max_close_ts=${t + 16 * 60}&limit=20`);
+    const m = (j.markets || []).sort((a, b) => Date.parse(a.close_time) - Date.parse(b.close_time))[0];
+    if (!m) return;
+    S.kalshiOk = true; S.kTicker = m.ticker;
+    const strike = Number(m.floor_strike), b = Number(m.yes_bid_dollars), a = Number(m.yes_ask_dollars);
+    if (strike > 0) S.kStart = strike;
+    if (a > 0 && a < 1) S.kYes = a;
+    if (b > 0 && b < 1) S.kNo = 1 - b;
+    $("kalshinote").textContent = "Filled in from Kalshi's public prices automatically (refreshes every 10 seconds). Typing a number overrides it.";
+  } catch { if (S.kalshiOk === null) { S.kalshiOk = false; $("kalshinote").textContent = "Kalshi doesn't let this page read its prices, so type them in from the Kalshi app. They clear at each new window."; } }
+}
+
+function newWindow() {
+  S.winOpen = windowOpen(); S.cbStart = NaN; S.kStart = NaN; S.kYes = NaN; S.kNo = NaN; S.firstSeen = NaN;
+  for (const id of ["beat", "yes", "no"]) $(id).value = "";
+  candles(); kalshi();
+}
+
+const num = (id) => { const v = parseFloat(($(id).value || "").replace(/[$,¢\s]/g, "")); return Number.isFinite(v) ? v : NaN; };
+
+function render() {
+  const t = Date.now();
+  if (windowOpen(t) !== S.winOpen) newWindow();
+  const closeAt = S.winOpen + 15 * 60_000, minLeft = (closeAt - t) / 60_000, minute = 15 - minLeft;
+  const close = new Date(closeAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  $("left").textContent = `${Math.floor(minLeft)}:${String(Math.floor((minLeft % 1) * 60)).padStart(2, "0")}`;
+  $("win").textContent = `Time left · window ends ${close}`;
+
+  const typed = num("beat");
+  let start = NaN, src = "";
+  if (Number.isFinite(typed)) { start = typed; src = "you typed"; }
+  else if (Number.isFinite(S.kStart)) { start = S.kStart; src = "Kalshi"; }
+  else if (Number.isFinite(S.cbStart)) { start = S.cbStart; src = "Coinbase at start"; }
+  else if (Number.isFinite(S.firstSeen)) { start = S.firstSeen; src = "first live price"; }
+  $("start").textContent = fmt(start);
+  $("startlab").textContent = src ? `Price to beat (${src})` : "Price to beat (add it below)";
+  $("now").textContent = fmt(S.px);
+  if (t - S.pxAt > 15_000 && S.pxAt) status("price is stale", true); else if (S.pxAt) status("live");
+
+  const d = S.px - start;
+  $("diff").textContent = Number.isFinite(d) ? `${d >= 0 ? "+" : "−"}$${Math.abs(d).toFixed(2)}` : "–";
+  $("diff").style.color = Number.isFinite(d) ? (d >= 0 ? "var(--up)" : "var(--down)") : "";
+
+  const sd = Number.isFinite(S.sdMin) ? S.sdMin : (Number.isFinite(tickVol()) ? tickVol() : 0.001);
+  let pUp = NaN;
+  if (Number.isFinite(d) && start > 0) pUp = minLeft <= 0.02 ? (d >= 0 ? 1 : 0) : ncdf(Math.log(S.px / start) / (sd * Math.sqrt(minLeft)));
+  const call = $("call");
+  if (Number.isFinite(pUp)) {
+    const up = pUp >= 0.5, pc = Math.round((up ? pUp : 1 - pUp) * 100);
+    call.textContent = `${up ? "UP" : "DOWN"} ${pc}%`; call.className = up ? "up" : "down";
+    $("callsub").textContent = pc < 60 ? "close to a coin flip" : pc < 80 ? "leaning, not certain" : "strong lean";
+    $("needle").style.left = `${Math.min(98, Math.max(2, pUp * 100))}%`;
+  } else { call.textContent = "…"; call.className = ""; $("callsub").textContent = Number.isFinite(S.px) ? "add the price to beat below" : "waiting for the live price"; }
+
+  // Edge check (paper bot's rule).
+  const yes = Number.isFinite(num("yes")) ? num("yes") / 100 : S.kYes, no = Number.isFinite(num("no")) ? num("no") / 100 : S.kNo;
+  const V = $("verdict");
+  if (!Number.isFinite(pUp) || !(Number.isFinite(yes) || Number.isFinite(no))) {
+    V.className = "verdict"; V.innerHTML = "<h2>No Kalshi price yet</h2><p></p>";
+    V.querySelector("p").textContent = Number.isFinite(pUp) ? "Add Kalshi's Yes and No prices below to check for an edge." : "Waiting for the chance above.";
+    return;
+  }
+  const mid = Number.isFinite(yes) && Number.isFinite(no) ? (yes + (1 - no)) / 2 : Number.isFinite(yes) ? yes : 1 - no;
+  const blend = 0.25 * pUp + 0.75 * mid;
+  const sides = [];
+  if (Number.isFinite(yes)) sides.push({ name: "Yes (up)", price: yes, edge: blend - yes - fee(yes) });
+  if (Number.isFinite(no)) sides.push({ name: "No (down)", price: no, edge: (1 - blend) - no - fee(no) });
+  const best = sides.sort((a, b) => b.edge - a.edge)[0];
+  const okTime = minute >= 2 && minute <= 13, okPrice = best.price >= 0.2 && best.price <= 0.95, go = best.edge >= 0.03 && okTime && okPrice;
+  V.className = go ? "verdict go" : "verdict";
+  const why = !okTime ? `outside minutes 2–13 (now minute ${minute.toFixed(1)})` : !okPrice ? `price ${Math.round(best.price * 100)}¢ is outside 20–95¢` : `best edge ${(best.edge * 100).toFixed(1)}¢, needs 3¢`;
+  V.innerHTML = "<h2></h2><p></p>";
+  V.querySelector("h2").textContent = go ? `Worth a look: ${best.name} at ${Math.round(best.price * 100)}¢` : "No edge right now";
+  V.querySelector("p").textContent = go
+    ? `Blended chance ${(blend * 100).toFixed(0)}% up; edge about ${(best.edge * 100).toFixed(1)}¢ per contract after the fee. Paper-tested rule, not a guarantee.`
+    : `Skip: ${why}. Blended chance ${(blend * 100).toFixed(0)}% up.`;
+}
+
+for (const id of ["beat", "yes", "no"]) $(id).addEventListener("input", render);
+if (store.get("more") === "1") $("more").open = true;
+$("more").addEventListener("toggle", () => store.set("more", $("more").open ? "1" : "0"));
+newWindow(); connect();
+setInterval(render, 500);
+setInterval(kalshi, 10_000);
+setInterval(candles, 60_000);
+}
+</script>
+</body>
+</html>
