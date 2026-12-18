@@ -39,6 +39,11 @@ label{display:block;font-size:14px;color:var(--mute);margin-top:10px}
 input{width:100%;font:inherit;font-size:16px;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);margin-top:4px}
 input:focus-visible,summary:focus-visible{outline:3px solid var(--hi);outline-offset:2px}
 .note{font-size:13px;color:var(--mute);margin-top:14px}
+.score{margin-top:14px;border:1px solid var(--line);border-radius:16px;padding:14px 18px}
+.score h2{margin:0 0 4px;font-size:17px}
+.score p{margin:0;font-size:14px;color:var(--mute)}
+.score button{margin-top:10px;font:inherit;font-size:14px;min-height:44px;padding:0 14px;border-radius:10px;border:1px solid var(--line);background:transparent;color:var(--ink);cursor:pointer}
+.score button:focus-visible{outline:3px solid var(--hi);outline-offset:2px}
 @media(prefers-reduced-motion:reduce){.meter i{transition:none}}
 </style>
 </head>
@@ -54,13 +59,19 @@ input:focus-visible,summary:focus-visible{outline:3px solid var(--hi);outline-of
   </section>
 
   <div class="grid">
-    <div class="stat"><b id="now">–</b><span>Bitcoin now (Coinbase)</span></div>
+    <div class="stat"><b id="now">–</b><span id="nowlab">Bitcoin now</span></div>
     <div class="stat"><b id="start">–</b><span id="startlab">Price to beat</span></div>
-    <div class="stat"><b id="diff">–</b><span>Difference</span></div>
+    <div class="stat"><b id="diff">–</b><span id="difflab">Difference</span></div>
     <div class="stat"><b id="left">–</b><span id="win">Time left</span></div>
   </div>
 
   <div class="verdict" id="verdict"><h2>No Kalshi price yet</h2><p>Add Kalshi's Yes price below to check for an edge.</p></div>
+
+  <section class="score">
+    <h2>Scorecard</h2>
+    <p id="score">Nothing yet.</p>
+    <button id="clear" type="button">Clear scorecard</button>
+  </section>
 
   <details id="more">
     <summary>Kalshi prices and settings</summary>
@@ -73,7 +84,7 @@ input:focus-visible,summary:focus-visible{outline:3px solid var(--hi);outline-of
     <p class="note" id="kalshinote">These fill in by themselves when Kalshi's public prices can be read from this page; otherwise type them in. They clear at each new window.</p>
   </details>
 
-  <p class="note">How it works: the chance comes from how far Bitcoin is above or below the price to beat, how much time is left, and how much Bitcoin has been moving in the last hour. Kalshi settles on the CF Benchmarks index (a 60-second average), which usually sits within a few dollars of Coinbase, so very close calls can go either way. The yellow "worth a look" box uses the paper bot's rule: blend this chance 25% with Kalshi's price 75%, and only flag a side whose price is at least 3¢ below that after Kalshi's fee, between minute 2 and 13, priced 20–95¢. That rule is still being tested on paper. This page is information only; it places no bets.</p>
+  <p class="note">How it works: "Bitcoin now" is the middle price across Coinbase, Kraken, Bitstamp and Gemini, which are among the exchanges in the CF Benchmarks index Kalshi settles on. Kalshi's result is that index averaged over the window's last 60 seconds, so the chance comes from how far Bitcoin is from the price to beat, how much time is left, how much it has moved in the last hour, and, once the final minute starts, how much of that average is already locked in. Very close calls can still go either way. The yellow "worth a look" box uses the paper bot's rule: blend this chance 25% with Kalshi's price 75%, and only flag a side whose price is at least 3¢ below that after Kalshi's fee, between minute 2 and 13, priced 20–95¢. The scorecard is saved only on this phone. This page is information only; it places no bets.</p>
 </div>
 
 <script>
@@ -81,29 +92,54 @@ input:focus-visible,summary:focus-visible{outline:3px solid var(--hi);outline-of
 const KALSHI = "https://external-api.kalshi.com/trade-api/v2";
 const CB = "https://api.exchange.coinbase.com/products/BTC-USD";
 const $ = (id) => document.getElementById(id);
-const S = { px: NaN, pxAt: 0, ticks: [], sdMin: NaN, winOpen: 0, cbStart: NaN, kStart: NaN, kYes: NaN, kNo: NaN, kTicker: "", firstSeen: NaN, kalshiOk: null };
+const S = { px: NaN, pxAt: 0, ticks: [], fm: [], fmSec: -1, sdMin: NaN, winOpen: 0, cbStart: NaN, kStart: NaN, kYes: NaN, kNo: NaN, kTicker: "", kClose: 0, firstSeen: NaN, kalshiOk: null, rec: null };
 const fmt = (v) => Number.isFinite(v) ? "$" + v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "–";
 const ncdf = (x) => { const t = 1 / (1 + 0.2316419 * Math.abs(x)), d = 0.3989423 * Math.exp(-(x ** 2) / 2); const p = d * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274)))); return x > 0 ? 1 - p : p; };
 const fee = (p) => Math.ceil(100 * 0.07 * p * (1 - p)) / 100; // per contract, rounded up to the cent
+const mean = (a) => a.reduce((x, y) => x + y, 0) / a.length;
 const store = { get(k) { try { return localStorage.getItem(k); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch {} } };
 
 function windowOpen(t = Date.now()) { const q = 15 * 60_000; return Math.floor(t / q) * q; }
 
-// Live price: Coinbase WebSocket (no CORS limits).
-let ws, wsTimer;
-function connect() {
-  try { ws = new WebSocket("wss://ws-feed.exchange.coinbase.com"); } catch { status("can't reach Coinbase", true); return; }
-  ws.onopen = () => { ws.send(JSON.stringify({ type: "subscribe", product_ids: ["BTC-USD"], channels: ["ticker"] })); status("live"); };
+// ---- 1. Live price from several exchanges (Kalshi's index blends several; WebSockets have no CORS limits).
+const FEEDS = [
+  { name: "Coinbase", url: "wss://ws-feed.exchange.coinbase.com", sub: { type: "subscribe", product_ids: ["BTC-USD"], channels: ["ticker"] },
+    parse: (m) => m.type === "ticker" && m.price ? Number(m.price) : NaN },
+  { name: "Kraken", url: "wss://ws.kraken.com/v2", sub: { method: "subscribe", params: { channel: "ticker", symbol: ["BTC/USD"] } },
+    parse: (m) => m.channel === "ticker" && Array.isArray(m.data) && m.data[0] ? Number(m.data[0].last) : NaN },
+  { name: "Bitstamp", url: "wss://ws.bitstamp.net", sub: { event: "bts:subscribe", data: { channel: "live_trades_btcusd" } },
+    parse: (m) => m.event === "trade" && m.data ? Number(m.data.price) : NaN },
+  { name: "Gemini", url: "wss://api.gemini.com/v1/marketdata/BTCUSD?trades=true&bids=false&offers=false", sub: null,
+    parse: (m) => { if (m.type !== "update" || !Array.isArray(m.events)) return NaN; const tr = m.events.filter((e) => e.type === "trade"); return tr.length ? Number(tr[tr.length - 1].price) : NaN; } },
+];
+for (const f of FEEDS) { f.px = NaN; f.at = 0; f.wait = 3000; }
+function connect(f) {
+  let ws; try { ws = new WebSocket(f.url); } catch { setTimeout(() => connect(f), f.wait); return; }
+  ws.onopen = () => { f.wait = 3000; if (f.sub) ws.send(JSON.stringify(f.sub)); };
   ws.onmessage = (e) => {
     let m; try { m = JSON.parse(e.data); } catch { return; }
-    if (m.type !== "ticker" || !m.price) return;
-    const p = Number(m.price), t = Date.now();
-    S.px = p; S.pxAt = t;
-    S.ticks.push([t, p]); while (S.ticks.length && S.ticks[0][0] < t - 3_600_000) S.ticks.shift();
-    if (!Number.isFinite(S.firstSeen) && t - S.winOpen < 20_000) S.firstSeen = p;
+    const p = f.parse(m);
+    if (p > 0) { f.px = p; f.at = Date.now(); }
   };
-  ws.onclose = () => { status("reconnecting…", true); clearTimeout(wsTimer); wsTimer = setTimeout(connect, 3000); };
+  ws.onclose = () => { setTimeout(() => connect(f), f.wait); f.wait = Math.min(f.wait * 2, 60_000); };
   ws.onerror = () => { try { ws.close(); } catch {} };
+}
+// Combined price: the median of exchanges heard from in the last 60 seconds (one odd exchange can't drag it).
+function combine(t) {
+  const live = FEEDS.filter((f) => t - f.at < 60_000).map((f) => f.px).sort((a, b) => a - b);
+  if (!live.length) return [NaN, 0];
+  const k = live.length >> 1;
+  return [live.length % 2 ? live[k] : (live[k - 1] + live[k]) / 2, live.length];
+}
+// Once a second: refresh the combined price, keep an hour of history, and record the settlement minute.
+function sample() {
+  const t = Date.now(); const [p, n] = combine(t); S.nLive = n;
+  if (!Number.isFinite(p)) return;
+  S.px = p; S.pxAt = t;
+  S.ticks.push([t, p]); while (S.ticks.length && S.ticks[0][0] < t - 3_600_000) S.ticks.shift();
+  if (!Number.isFinite(S.firstSeen) && t - S.winOpen < 20_000) S.firstSeen = p;
+  const closeAt = S.winOpen + 15 * 60_000, sec = Math.floor(t / 1000);
+  if (t >= closeAt - 60_000 && t < closeAt && sec !== S.fmSec) { S.fmSec = sec; S.fm.push(p); }
 }
 function status(t, bad) { const el = $("status"); el.textContent = t; el.className = bad ? "bad" : ""; }
 
@@ -115,7 +151,7 @@ async function candles() {
     const c = await getJson(`${CB}/candles?granularity=60`); // [time, low, high, open, close, volume], newest first
     const closes = c.slice(0, 61).reverse().map((x) => x[4]);
     const r = []; for (let i = 1; i < closes.length; i++) r.push(Math.log(closes[i] / closes[i - 1]));
-    if (r.length > 20) { const m = r.reduce((a, b) => a + b, 0) / r.length; S.sdMin = Math.sqrt(r.reduce((a, b) => a + (b - m) ** 2, 0) / (r.length - 1)); }
+    if (r.length > 20) { const m = mean(r); S.sdMin = Math.sqrt(r.reduce((a, b) => a + (b - m) ** 2, 0) / (r.length - 1)); }
     const open = c.find((x) => x[0] * 1000 === S.winOpen);
     if (open) S.cbStart = open[3];
   } catch { /* fall back to live ticks */ }
@@ -125,7 +161,7 @@ function tickVol() {
   for (const [t, p] of S.ticks) { const k = Math.floor(t / 60_000); if (!last || k !== last[0]) { if (last) per.push(last[1]); last = [k, p]; } else last[1] = p; }
   if (per.length < 10) return NaN;
   const r = []; for (let i = 1; i < per.length; i++) r.push(Math.log(per[i] / per[i - 1]));
-  const m = r.reduce((a, b) => a + b, 0) / r.length; return Math.sqrt(r.reduce((a, b) => a + (b - m) ** 2, 0) / (r.length - 1));
+  const m = mean(r); return Math.sqrt(r.reduce((a, b) => a + (b - m) ** 2, 0) / (r.length - 1));
 }
 
 // Kalshi's public prices (works only if Kalshi allows this page to read them).
@@ -135,7 +171,7 @@ async function kalshi() {
     const j = await getJson(`${KALSHI}/markets?series_ticker=KXBTC15M&status=open&min_close_ts=${t}&max_close_ts=${t + 16 * 60}&limit=20`);
     const m = (j.markets || []).sort((a, b) => Date.parse(a.close_time) - Date.parse(b.close_time))[0];
     if (!m) return;
-    S.kalshiOk = true; S.kTicker = m.ticker;
+    S.kalshiOk = true; S.kTicker = m.ticker; S.kClose = Date.parse(m.close_time);
     const strike = Number(m.floor_strike), b = Number(m.yes_bid_dollars), a = Number(m.yes_ask_dollars);
     if (strike > 0) S.kStart = strike;
     if (a > 0 && a < 1) S.kYes = a;
@@ -144,8 +180,65 @@ async function kalshi() {
   } catch { if (S.kalshiOk === null) { S.kalshiOk = false; $("kalshinote").textContent = "Kalshi doesn't let this page read its prices, so type them in from the Kalshi app. They clear at each new window."; } }
 }
 
+// ---- 2. The chance Bitcoin settles up. Kalshi settles on the average of its index over the window's last 60 seconds.
+// Before that minute: the price wanders until the last minute starts, then the average of that minute is a bit calmer
+// than a single price (variance of an average over a minute is a third of a minute's). During the minute: the seconds
+// already gone are locked in, and only the rest can still move.
+function chanceUp(start, t, sd) {
+  if (!(start > 0) || !Number.isFinite(S.px)) return { p: NaN };
+  const secLeft = (S.winOpen + 15 * 60_000 - t) / 1000;
+  if (secLeft > 60) return { p: ncdf(Math.log(S.px / start) / (sd * Math.sqrt(secLeft / 60 - 1 + 1 / 3))), proj: S.px };
+  const r = Math.max(0, secLeft) / 60; // share of the settlement minute still to come
+  const A = S.fm.length ? mean(S.fm) : S.px;
+  const proj = (1 - r) * A + r * S.px;
+  const sdLog = r * sd * Math.sqrt(r / 3);
+  if (sdLog < 1e-7) return { p: proj >= start ? 1 : 0, proj, locked: true };
+  return { p: ncdf(Math.log(proj / start) / sdLog), proj, locked: true };
+}
+
+// ---- 3. Scorecard, kept on this phone only.
+const REC_KEY = "btc15-scorecard";
+let recs = []; try { recs = JSON.parse(store.get(REC_KEY) || "[]"); if (!Array.isArray(recs)) recs = []; } catch { recs = []; }
+const saveRecs = () => { recs = recs.slice(-300); store.set(REC_KEY, JSON.stringify(recs)); };
+function curRec() { if (!S.rec || S.rec.w !== S.winOpen) S.rec = { w: S.winOpen }; return S.rec; }
+function finishWindow() {
+  const r = S.rec; if (!r || (r.p10 === undefined && !r.flag)) return;
+  if (S.fm.length >= 20 && r.start > 0) r.est = mean(S.fm) >= r.start ? "up" : "down";
+  if (S.kTicker && S.kClose === r.w + 15 * 60_000) r.tk = S.kTicker;
+  r.res = null; recs.push(r); saveRecs(); S.rec = null; drawScore();
+}
+let resolving = false;
+async function resolve() { // ask Kalshi for the official result of finished windows
+  if (resolving || S.kalshiOk === false) return; resolving = true;
+  try {
+    const due = recs.filter((r) => !r.res && r.tk && Date.now() > r.w + 16 * 60_000 && Date.now() < r.w + 3 * 86_400_000).slice(-3);
+    for (const r of due) {
+      try { const j = await getJson(`${KALSHI}/markets/${encodeURIComponent(r.tk)}`); const res = j.market && j.market.result; if (res === "yes" || res === "no") r.res = res === "yes" ? "up" : "down"; } catch {}
+    }
+    if (due.length) { saveRecs(); drawScore(); }
+  } finally { resolving = false; }
+}
+function drawScore() {
+  const done = recs.map((r) => ({ ...r, out: r.res || r.est })).filter((r) => r.out);
+  const est = done.filter((r) => !r.res).length;
+  const calls = done.filter((r) => Number.isFinite(r.p10));
+  const flags = done.filter((r) => r.flag);
+  const el = $("score");
+  if (!calls.length && !flags.length) { el.textContent = "Nothing yet. Each window where this page is open at minute 10 gets recorded, then checked against the result."; return; }
+  const right = calls.filter((r) => (r.p10 >= 0.5) === (r.out === "up")).length;
+  const conf = calls.length ? mean(calls.map((r) => Math.max(r.p10, 1 - r.p10))) : NaN;
+  let won = 0, pl = 0;
+  for (const r of flags) { const win = (r.flag.side === "yes") === (r.out === "up"); if (win) won++; pl += (win ? 1 : 0) - r.flag.price - fee(r.flag.price); }
+  const lines = [];
+  if (calls.length) lines.push(`Minute-10 calls: ${right} of ${calls.length} right (${Math.round(100 * right / calls.length)}%). It said ${Math.round(100 * conf)}% sure on average, so those two numbers should be close if the chances are honest.`);
+  lines.push(flags.length ? `"Worth a look" flags: ${flags.length}, won ${won}. One contract on each would be ${pl >= 0 ? "+" : "−"}$${Math.abs(pl).toFixed(2)} after fees.` : `"Worth a look" flags: none recorded yet.`);
+  if (est) lines.push(`${est} result${est > 1 ? "s" : ""} estimated from the live price (Kalshi's official result wasn't available).`);
+  el.textContent = lines.join(" ");
+}
+
 function newWindow() {
-  S.winOpen = windowOpen(); S.cbStart = NaN; S.kStart = NaN; S.kYes = NaN; S.kNo = NaN; S.firstSeen = NaN;
+  finishWindow();
+  S.winOpen = windowOpen(); S.cbStart = NaN; S.kStart = NaN; S.kYes = NaN; S.kNo = NaN; S.firstSeen = NaN; S.fm = []; S.fmSec = -1;
   for (const id of ["beat", "yes", "no"]) $(id).value = "";
   candles(); kalshi();
 }
@@ -169,21 +262,27 @@ function render() {
   $("start").textContent = fmt(start);
   $("startlab").textContent = src ? `Price to beat (${src})` : "Price to beat (add it below)";
   $("now").textContent = fmt(S.px);
-  if (t - S.pxAt > 15_000 && S.pxAt) status("price is stale", true); else if (S.pxAt) status("live");
-
-  const d = S.px - start;
-  $("diff").textContent = Number.isFinite(d) ? `${d >= 0 ? "+" : "−"}$${Math.abs(d).toFixed(2)}` : "–";
-  $("diff").style.color = Number.isFinite(d) ? (d >= 0 ? "var(--up)" : "var(--down)") : "";
+  $("nowlab").textContent = S.nLive ? `Bitcoin now (${S.nLive} exchange${S.nLive > 1 ? "s" : ""})` : "Bitcoin now";
+  if (!S.pxAt) status("connecting…");
+  else if (t - S.pxAt > 15_000) status("price is stale", true);
+  else status(`live · ${S.nLive} of ${FEEDS.length} exchanges`, S.nLive < 2);
 
   const sd = Number.isFinite(S.sdMin) ? S.sdMin : (Number.isFinite(tickVol()) ? tickVol() : 0.001);
-  let pUp = NaN;
-  if (Number.isFinite(d) && start > 0) pUp = minLeft <= 0.02 ? (d >= 0 ? 1 : 0) : ncdf(Math.log(S.px / start) / (sd * Math.sqrt(minLeft)));
+  const ch = chanceUp(start, t, sd), pUp = ch.p;
+  const d = (ch.locked ? ch.proj : S.px) - start;
+  $("diff").textContent = Number.isFinite(d) ? `${d >= 0 ? "+" : "−"}$${Math.abs(d).toFixed(2)}` : "–";
+  $("diff").style.color = Number.isFinite(d) ? (d >= 0 ? "var(--up)" : "var(--down)") : "";
+  $("difflab").textContent = ch.locked ? "Settle average vs price to beat (projected)" : "Difference";
+
   const call = $("call");
   if (Number.isFinite(pUp)) {
     const up = pUp >= 0.5, pc = Math.round((up ? pUp : 1 - pUp) * 100);
     call.textContent = `${up ? "UP" : "DOWN"} ${pc}%`; call.className = up ? "up" : "down";
-    $("callsub").textContent = pc < 60 ? "close to a coin flip" : pc < 80 ? "leaning, not certain" : "strong lean";
+    $("callsub").textContent = (ch.locked ? `settlement minute: ${S.fm.length}s averaged · ` : "") + (pc < 60 ? "close to a coin flip" : pc < 80 ? "leaning, not certain" : "strong lean");
     $("needle").style.left = `${Math.min(98, Math.max(2, pUp * 100))}%`;
+    if (minute >= 10 && minute < 11 && curRec().p10 === undefined) { const r = curRec(); r.p10 = pUp; r.start = start; }
+    if (ch.locked) curRec().start = start;
+    if (S.rec && S.kTicker && S.kClose === closeAt) S.rec.tk = S.kTicker;
   } else { call.textContent = "…"; call.className = ""; $("callsub").textContent = Number.isFinite(S.px) ? "add the price to beat below" : "waiting for the live price"; }
 
   // Edge check (paper bot's rule).
@@ -197,10 +296,11 @@ function render() {
   const mid = Number.isFinite(yes) && Number.isFinite(no) ? (yes + (1 - no)) / 2 : Number.isFinite(yes) ? yes : 1 - no;
   const blend = 0.25 * pUp + 0.75 * mid;
   const sides = [];
-  if (Number.isFinite(yes)) sides.push({ name: "Yes (up)", price: yes, edge: blend - yes - fee(yes) });
-  if (Number.isFinite(no)) sides.push({ name: "No (down)", price: no, edge: (1 - blend) - no - fee(no) });
+  if (Number.isFinite(yes)) sides.push({ name: "Yes (up)", side: "yes", price: yes, edge: blend - yes - fee(yes) });
+  if (Number.isFinite(no)) sides.push({ name: "No (down)", side: "no", price: no, edge: (1 - blend) - no - fee(no) });
   const best = sides.sort((a, b) => b.edge - a.edge)[0];
   const okTime = minute >= 2 && minute <= 13, okPrice = best.price >= 0.2 && best.price <= 0.95, go = best.edge >= 0.03 && okTime && okPrice;
+  if (go && !curRec().flag) { const r = curRec(); r.flag = { side: best.side, price: best.price }; r.start = start; }
   V.className = go ? "verdict go" : "verdict";
   const why = !okTime ? `outside minutes 2–13 (now minute ${minute.toFixed(1)})` : !okPrice ? `price ${Math.round(best.price * 100)}¢ is outside 20–95¢` : `best edge ${(best.edge * 100).toFixed(1)}¢, needs 3¢`;
   V.innerHTML = "<h2></h2><p></p>";
@@ -213,9 +313,18 @@ function render() {
 for (const id of ["beat", "yes", "no"]) $(id).addEventListener("input", render);
 if (store.get("more") === "1") $("more").open = true;
 $("more").addEventListener("toggle", () => store.set("more", $("more").open ? "1" : "0"));
-newWindow(); connect();
+let armed = 0;
+$("clear").addEventListener("click", () => {
+  if (Date.now() - armed > 4000) { armed = Date.now(); $("clear").textContent = "Tap again to clear"; setTimeout(() => { $("clear").textContent = "Clear scorecard"; }, 4000); return; }
+  recs = []; saveRecs(); drawScore(); $("clear").textContent = "Clear scorecard"; armed = 0;
+});
+S.winOpen = windowOpen(); candles(); kalshi();
+FEEDS.forEach(connect);
+drawScore();
+setInterval(sample, 1000);
 setInterval(render, 500);
 setInterval(kalshi, 10_000);
+setInterval(resolve, 60_000);
 setInterval(candles, 60_000);
 }
 </script>
