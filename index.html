@@ -39,6 +39,12 @@ label{display:block;font-size:14px;color:var(--mute);margin-top:10px}
 input{width:100%;font:inherit;font-size:16px;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);margin-top:4px}
 input:focus-visible,summary:focus-visible{outline:3px solid var(--hi);outline-offset:2px}
 .note{font-size:13px;color:var(--mute);margin-top:14px}
+.next{margin-top:14px;border:1px dashed var(--line);border-radius:16px;padding:12px 18px}
+.next div{display:flex;justify-content:space-between;gap:12px;align-items:baseline}
+.next b{font-size:16px}
+.next span{font-size:14px;color:var(--mute);font-variant-numeric:tabular-nums}
+.next p{margin:4px 0 0;font-size:14px;color:var(--mute)}
+.score #mom{margin-top:8px}
 .score{margin-top:14px;border:1px solid var(--line);border-radius:16px;padding:14px 18px}
 .score h2{margin:0 0 4px;font-size:17px}
 .score p{margin:0;font-size:14px;color:var(--mute)}
@@ -65,11 +71,17 @@ input:focus-visible,summary:focus-visible{outline:3px solid var(--hi);outline-of
     <div class="stat"><b id="left">–</b><span id="win">Time left</span></div>
   </div>
 
+  <section class="next" aria-live="off">
+    <div><b id="nexttime">Next window</b><span id="nextin"></span></div>
+    <p id="nextnote">About 50/50 until it starts. Its price to beat will be roughly Bitcoin's price when it opens, so nothing is decided yet.</p>
+  </section>
+
   <div class="verdict" id="verdict"><h2>No Kalshi price yet</h2><p>Add Kalshi's Yes price below to check for an edge.</p></div>
 
   <section class="score">
     <h2>Scorecard</h2>
     <p id="score">Nothing yet.</p>
+    <p id="mom"></p>
     <button id="clear" type="button">Clear scorecard</button>
   </section>
 
@@ -202,7 +214,7 @@ let recs = []; try { recs = JSON.parse(store.get(REC_KEY) || "[]"); if (!Array.i
 const saveRecs = () => { recs = recs.slice(-300); store.set(REC_KEY, JSON.stringify(recs)); };
 function curRec() { if (!S.rec || S.rec.w !== S.winOpen) S.rec = { w: S.winOpen }; return S.rec; }
 function finishWindow() {
-  const r = S.rec; if (!r || (r.p10 === undefined && !r.flag)) return;
+  const r = S.rec; if (!r || !(r.start > 0)) return;
   if (S.fm.length >= 20 && r.start > 0) r.est = mean(S.fm) >= r.start ? "up" : "down";
   if (S.kTicker && S.kClose === r.w + 15 * 60_000) r.tk = S.kTicker;
   r.res = null; recs.push(r); saveRecs(); S.rec = null; drawScore();
@@ -218,13 +230,42 @@ async function resolve() { // ask Kalshi for the official result of finished win
     if (due.length) { saveRecs(); drawScore(); }
   } finally { resolving = false; }
 }
+// Momentum check: did each window finish the same way as the one before it?
+// Uses Kalshi's public list of finished windows when this page can read it, otherwise this phone's own record.
+S.hist = null;
+async function history() {
+  if (S.kalshiOk === false) return;
+  try {
+    const j = await getJson(`${KALSHI}/markets?series_ticker=KXBTC15M&status=settled&limit=400`);
+    S.hist = (j.markets || []).filter((m) => m.result === "yes" || m.result === "no").map((m) => ({ c: Date.parse(m.close_time), out: m.result === "yes" ? "up" : "down" }));
+    drawMom();
+  } catch {}
+}
+function drawMom() {
+  const fromKalshi = S.hist && S.hist.length > 20;
+  const rows = fromKalshi ? S.hist.slice() : recs.map((r) => ({ c: r.w + 15 * 60_000, out: r.res || r.est })).filter((r) => r.out);
+  rows.sort((a, b) => a.c - b.c);
+  let n = 0, same = 0, upAfterUp = 0, nUp = 0;
+  for (let i = 1; i < rows.length; i++) {
+    if (rows[i].c - rows[i - 1].c !== 15 * 60_000) continue;
+    n++; if (rows[i].out === rows[i - 1].out) same++;
+    if (rows[i - 1].out === "up") { nUp++; if (rows[i].out === "up") upAfterUp++; }
+  }
+  const el = $("mom");
+  if (n < 5) { el.textContent = "Momentum check: not enough back-to-back windows yet. Each finished window this page sees gets added."; S.momPct = NaN; return; }
+  const pct = Math.round(100 * same / n), moe = Math.round(100 / Math.sqrt(n));
+  S.momPct = pct;
+  const span = rows.length > 1 ? Math.round((rows[rows.length - 1].c - rows[0].c) / 3_600_000) : 0;
+  el.textContent = `Momentum check (${fromKalshi ? "Kalshi's last" : "this phone's"} ${n} back-to-back windows, about ${span < 48 ? span + " hours" : Math.round(span / 24) + " days"}): the next window went the same way as the one before ${same} of ${n} times (${pct}%). 50% means no pattern; anything within about ±${moe} points of 50% is normal luck at this sample size.` + (nUp >= 5 ? ` After an up window, the next was up ${Math.round(100 * upAfterUp / nUp)}% of the time.` : "");
+}
+
 function drawScore() {
   const done = recs.map((r) => ({ ...r, out: r.res || r.est })).filter((r) => r.out);
   const est = done.filter((r) => !r.res).length;
   const calls = done.filter((r) => Number.isFinite(r.p10));
   const flags = done.filter((r) => r.flag);
   const el = $("score");
-  if (!calls.length && !flags.length) { el.textContent = "Nothing yet. Each window where this page is open at minute 10 gets recorded, then checked against the result."; return; }
+  if (!calls.length && !flags.length) { el.textContent = "Nothing yet. Each window where this page is open at minute 10 gets recorded, then checked against the result."; drawMom(); return; }
   const right = calls.filter((r) => (r.p10 >= 0.5) === (r.out === "up")).length;
   const conf = calls.length ? mean(calls.map((r) => Math.max(r.p10, 1 - r.p10))) : NaN;
   let won = 0, pl = 0;
@@ -234,6 +275,7 @@ function drawScore() {
   lines.push(flags.length ? `"Worth a look" flags: ${flags.length}, won ${won}. One contract on each would be ${pl >= 0 ? "+" : "−"}$${Math.abs(pl).toFixed(2)} after fees.` : `"Worth a look" flags: none recorded yet.`);
   if (est) lines.push(`${est} result${est > 1 ? "s" : ""} estimated from the live price (Kalshi's official result wasn't available).`);
   el.textContent = lines.join(" ");
+  drawMom();
 }
 
 function newWindow() {
@@ -252,6 +294,10 @@ function render() {
   const close = new Date(closeAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   $("left").textContent = `${Math.floor(minLeft)}:${String(Math.floor((minLeft % 1) * 60)).padStart(2, "0")}`;
   $("win").textContent = `Time left · window ends ${close}`;
+  const nextEnd = new Date(closeAt + 15 * 60_000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  $("nexttime").textContent = `Next window · ${close}–${nextEnd}`;
+  $("nextin").textContent = `opens in ${Math.floor(minLeft)}:${String(Math.floor((minLeft % 1) * 60)).padStart(2, "0")}`;
+  $("nextnote").textContent = "About 50/50: its price to beat is set when it opens, so nothing is decided yet." + (Number.isFinite(S.momPct) ? ` Lately ${S.momPct}% of windows repeated the previous direction; see the momentum check below.` : "");
 
   const typed = num("beat");
   let start = NaN, src = "";
@@ -280,6 +326,7 @@ function render() {
     call.textContent = `${up ? "UP" : "DOWN"} ${pc}%`; call.className = up ? "up" : "down";
     $("callsub").textContent = (ch.locked ? `settlement minute: ${S.fm.length}s averaged · ` : "") + (pc < 60 ? "close to a coin flip" : pc < 80 ? "leaning, not certain" : "strong lean");
     $("needle").style.left = `${Math.min(98, Math.max(2, pUp * 100))}%`;
+    if (Number.isFinite(start)) curRec().start = start;
     if (minute >= 10 && minute < 11 && curRec().p10 === undefined) { const r = curRec(); r.p10 = pUp; r.start = start; }
     if (ch.locked) curRec().start = start;
     if (S.rec && S.kTicker && S.kClose === closeAt) S.rec.tk = S.kTicker;
@@ -326,6 +373,7 @@ setInterval(render, 500);
 setInterval(kalshi, 10_000);
 setInterval(resolve, 60_000);
 setInterval(candles, 60_000);
+history(); setInterval(history, 15 * 60_000);
 }
 </script>
 </body>
